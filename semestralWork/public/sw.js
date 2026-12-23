@@ -1,37 +1,32 @@
+const CACHE = 'snake-v2';
+const FILES = [
+  './',
+  'index.html',
+  'styles.css',
+  'eatApple.mp3',
+  'soundtrackGame.mp3',
+  'gameOver.mp3',
+  'images/background.jpg',
+  'js/main.js',
+  'js/Sound.js',
+  'js/Snake.js',
+  'js/Apple.js'
+];
 
-self.addEventListener('install', function (e) {
-  e.waitUntil(
-    caches.open('snake').then(function (cache) {
-      return cache.addAll([
-        '/',
-        'index.html',
-        'eatApple.mp3',
-        'soundtrackGame.mp3',
-        'gameOver.mp3',
-        '/js/main.js',
-        '/js/Sound.js',
-        '/js/Snake.js',
-        '/js/Apple.js',
-        'styles.css',
-        'firebase.js',
-        'package-lock.js'
-      ]);
-    })
-  );
+self.addEventListener('install', function (event) {
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES)));
 });
 
-self.addEventListener('fetch', function(event) {
-  event.respondWith(caches.match(event.request).then(function(response) {
-    if (response !== undefined) {
-      return response;
-    } else {
-      return fetch(event.request).then(function (response) {
-        let responseClone = response.clone();
-        caches.open('snake').then(function (cache) {
-          cache.put(event.request, responseClone);
-        });
-        return response;
-      })
-    }
-  }));
+self.addEventListener('activate', function (event) {
+  event.waitUntil(caches.keys().then((keys) =>
+    Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))
+  ));
+});
+
+// Serve the game files from the cache. Everything else (Firebase) goes to the network.
+self.addEventListener('fetch', function (event) {
+  if (event.request.method !== 'GET' || !event.request.url.startsWith(self.location.origin)) return;
+  event.respondWith(
+    caches.match(event.request).then((response) => response || fetch(event.request))
+  );
 });

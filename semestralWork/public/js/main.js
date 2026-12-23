@@ -20,14 +20,12 @@ var firebaseConfig = {
   appId: "1:701878242916:web:27eaef58b71ab4fc741971",
   measurementId: "G-ZXMEDF76FJ"
 };
-// Initialize Firebase
-firebase.initializeApp(firebaseConfig);
-//firebase.analytics(); 
-
-//Firebase Database
-var db = firebase.firestore();
-//get scores from Firebase Database
-var scoresDb = db.collection("scores");
+// Online leaderboard. Without Firebase (offline, blocked script) the game falls back to localStorage.
+let scoresDb = null;
+if (typeof firebase !== "undefined") {
+  firebase.initializeApp(firebaseConfig);
+  scoresDb = firebase.firestore().collection("scores");
+}
 
 //Direction of the
 const Direction = {
@@ -91,7 +89,6 @@ function createMainMenu() {
   `;
   let playButt = document.getElementById("playButt"); //playButt(on)
   playButt.addEventListener("click", function () {
-    console.log('Start game butt pressed');
     modal.style.display = "none"; //hide modal
     let diffValue = document.querySelector('input[name="difficulty"]:checked').value; //get value of radio input
     let velocity = 0;
@@ -138,13 +135,10 @@ function createGameOver() {
     if (validateName(input.value)) {
       let name = input.value;
       storage.setItem(name, score.innerHTML); //add to localstorage
-      scoresDb.doc(name).set({ score: score.innerHTML }) //add to Firebase database
-        .then(function () {
-          console.log("Hotovka.");
-        })
-        .catch(function (error) {
-          console.error("Ajeje.");
-        });
+      if (scoresDb) {
+        scoresDb.doc(name).set({ score: score.innerHTML }) //add to Firebase database
+          .catch((error) => console.error("Saving the score failed:", error));
+      }
       leaderBoardButt.removeAttribute("disabled"); //we can see leaderboard now
       modal.style.display = "none";
       createLeaderboard(); //display leaderboard
@@ -189,9 +183,9 @@ function startGame(difficulty) {
   //define snake, apple, sounds
   const snake = new Snake(Math.floor(Math.random() * 20), Math.floor(Math.random() * 20), difficulty);
   const apple = new Apple(Math.floor(Math.random() * 20), Math.floor(Math.random() * 20));
-  const soundtrack = new Sound("../soundtrackGame.mp3");
-  const soundEatApple = new Sound("../eatApple.mp3");
-  const soundGameOver = new Sound("../gameOver.mp3");
+  const soundtrack = new Sound("soundtrackGame.mp3");
+  const soundEatApple = new Sound("eatApple.mp3");
+  const soundGameOver = new Sound("gameOver.mp3");
 
   //soundtrack plays in loop
   soundtrack.play();
@@ -213,6 +207,7 @@ function startGame(difficulty) {
       soundtrack.stop(); //stop soundtrack
       soundGameOver.play(); //game over sound
       clearInterval(game); //stop game loop
+      document.removeEventListener('keydown', onKeyDown);
       createGameOver(); //create game over modal
     }
   }, difficulty);
@@ -221,7 +216,7 @@ function startGame(difficulty) {
    * Arrow Snake controller
    * Prevents from scrolling the page by default.
    */
-  document.addEventListener('keydown', e => {
+  const onKeyDown = e => {
     switch (e.keyCode) {
       case 38: //up arrow
         snake.setDirection(Direction.UP);
@@ -240,14 +235,13 @@ function startGame(difficulty) {
         e.preventDefault();
         break;
     }
-  });
+  };
+  document.addEventListener('keydown', onKeyDown);
 }
 
 /**
- * Creates leaderboard window
- * leaderboard is implemented in 2 ways (Firebase or localStorage).
- * Now it's using Firebase database, but localStorage is implemented too and it's
- * data can be written in leaderboard too.
+ * Creates leaderboard window.
+ * Scores come from the Firebase database, or from localStorage when Firebase is not available.
  */
 function createLeaderboard() {
   let leaderBoard = document.getElementsByClassName("leaderBoard")[0];
@@ -255,59 +249,43 @@ function createLeaderboard() {
   let modal = document.getElementsByClassName("modal")[0];
   canv.style.display = "none";
   modal.style.display = "none"; //hide modal window
-  var htmlArray = []; //array, where template literals will be pushed
-  let sortedData = new Map(); //local storage map
-  sortedData = localStorageSort().reverse(); //now local storage sorted map
-  let sortedFirebaseData = new Map(); //data map from Firebase database
 
-  //push header
-  htmlArray.push(`
-  <h2>Leaderboard</h2>
-  <div class="group">
-      <div class="item heading">#</div>
-      <div class="item heading">Name</div>
-      <div class="item heading">Score</div>
-    </div>
-  `);
-
-  //Reading data from local storage
-  /*
-  let i = 0;
-  for(let [key, value] of sortedData){
-    htmlArray.push(`
-    <div class="group">
-      <div class="item">${i+1}</div>
-      <div class="item">${key}</div>
-      <div class="item">${value}</div>
-    </div>
-  `);
-  i++;
+  if (!scoresDb) {
+    renderLeaderboard(leaderBoard, localStorageSort().reverse());
+    return;
   }
-  */
 
+  //Every document is one player: its id is the player's name and it stores the score.
+  scoresDb.get().then((querySnapshot) => {
+    let scores = new Map();
+    querySnapshot.forEach((doc) => scores.set(doc.id, doc.data().score));
+    renderLeaderboard(leaderBoard, firebaseStorageSort(scores).reverse());
+  }).catch((error) => {
+    console.error("Loading the leaderboard failed:", error);
+    renderLeaderboard(leaderBoard, localStorageSort().reverse());
+  });
+}
 
-  //Firebase database is implemented as "document" (doc) and it's values. 
-  //Here, document means player's name and we store in it player's score.
-  db.collection("scores").get().then((querySnapshot) => {
-    querySnapshot.forEach((doc) => {
-      sortedFirebaseData.set(doc.id, doc.data().score) //set document data to map
-    });
-  }).catch((error) => {console.log(error)}).then(() => {
-    let i = 0;
-    //read data from SORTED map and push it to array
-    for (let [key, value] of firebaseStorageSort(sortedFirebaseData).reverse()) {
-      htmlArray.push(`
-      <div class="group">
-        <div class="item">${i + 1}</div>
-        <div class="item">${key}</div>
-        <div class="item">${value}</div>
-      </div>
-    `);
-      i++;
+/**
+ * Renders the leaderboard table. Names are typed by players, so they are inserted as text, not HTML.
+ * @param {HTMLElement} leaderBoard
+ * @param {Array} scores - sorted [name, score] pairs
+ */
+function renderLeaderboard(leaderBoard, scores) {
+  leaderBoard.innerHTML = "<h2>Leaderboard</h2>";
+  const addRow = (values, className) => {
+    let group = document.createElement("div");
+    group.className = "group";
+    for (let value of values) {
+      let item = document.createElement("div");
+      item.className = className;
+      item.textContent = value;
+      group.appendChild(item);
     }
-    leaderBoard.innerHTML = htmlArray.join('');
-  }).catch((error) => {console.log(error)});
-
+    leaderBoard.appendChild(group);
+  };
+  addRow(["#", "Name", "Score"], "item heading");
+  scores.forEach(([name, score], i) => addRow([i + 1, name, score], "item"));
 }
 
 /**
